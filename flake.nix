@@ -198,7 +198,7 @@
                   cd /Users/bhuvansa/.dotfiles || exit 1
                   /run/current-system/sw/bin/nix flake update
                   chown bhuvansa:staff flake.lock
-                  /run/current-system/sw/bin/darwin-rebuild switch --flake /Users/bhuvansa/.dotfiles#m1airb
+                  /run/current-system/sw/bin/darwin-rebuild switch --flake /Users/bhuvansa/.dotfiles#m5pro
                 ''}; exit $?"
               ];
               StartCalendarInterval = [ { Hour = 9; Minute = 0; } ];
@@ -274,7 +274,7 @@
     {
       # Build darwin flake using:
       # $ darwin-rebuild build --flake .#simple
-      darwinConfigurations."m1airb" = nix-darwin.lib.darwinSystem {
+      darwinConfigurations."m5pro" = nix-darwin.lib.darwinSystem {
         modules = [
           configuration
           # mac-app-util.darwinModules.default
@@ -305,6 +305,6 @@
       };
 
       # Expose the package set, including overlays, for convenience.
-      darwinPackages = self.darwinConfigurations."m1airb".pkgs;
+      darwinPackages = self.darwinConfigurations."m5pro".pkgs;
     };
 }

@@ -1,1 +1,1 @@
-sudo darwin-rebuild switch --flake ~/.dotfiles/#m1airb
+sudo darwin-rebuild switch --flake ~/.dotfiles/#m5pro
