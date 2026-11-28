@@ -57,6 +57,9 @@ export PATH="$HOME/.dotfiles/bin:$PATH"
 # Cargo-installed binaries (e.g. claude-worklog)
 export PATH="$HOME/.cargo/bin:$PATH"
 
+# User-installed CLIs (uv tools, Antigravity `agy`, etc.)
+export PATH="$HOME/.local/bin:$PATH"
+
 # Local secrets (untracked) — Jira/Slack tokens for claude-worklog, etc.
 [ -f "$HOME/.config/claude-worklog/secrets.env" ] && source "$HOME/.config/claude-worklog/secrets.env"
 
