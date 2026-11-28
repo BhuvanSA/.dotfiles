@@ -20,6 +20,14 @@
     nixpkgs-zed.url = "github:NixOS/nixpkgs/c320b9607c14419236aa9151a3d3a73e23bbd090";
 
     nix-homebrew.url = "github:zhaofengli/nix-homebrew";
+    # nix-homebrew pins brew 7.0.11, but the auto-updated homebrew-core tap uses
+    # `manifest_sha256` in bottle blocks (added in brew 7.0.14), which breaks
+    # `brew bundle` on old brew. Used as nix-homebrew.package below; drop this
+    # input (and that line) once nix-homebrew's own brew-src is >= 7.0.14.
+    brew-src = {
+      url = "github:Homebrew/brew/7.0.16";
+      flake = false;
+    };
 
     homebrew-core = {
       url = "github:homebrew/homebrew-core";
@@ -41,6 +49,7 @@
       opencode-nix,
       # mac-app-util,
       nix-homebrew,
+      brew-src,
       homebrew-core,
       homebrew-cask,
       ...
@@ -91,7 +100,7 @@
             pkgs.cocoapods
             pkgs.ffmpeg-headless
             pkgs.rabbitmq-server
-            pkgs.rabbitmqadmin-ng
+            # pkgs.rabbitmqadmin-ng  # 2.33.0 fails to build (aws-lc-sys AWS_LC_SYS_USE_SYSTEM); re-enable when fixed upstream
             (pkgs.callPackage ./pkgs/remindctl.nix { })
             pkgs.ruff
             pkgs.dioxus-cli
@@ -125,6 +134,7 @@
             pkgs.vlc-bin
             pkgs.websocat
             pkgs.yarn
+            pkgs.zoxide
             nixpkgs-zed.legacyPackages.${pkgs.stdenv.hostPlatform.system}.zed-editor
           ];
 
@@ -170,19 +180,27 @@
           # Runs at 09:00; launchd fires a missed run once on wake if the Mac
           # was asleep (not if it was powered off).
           launchd.daemons.dotfiles-auto-update = {
-            script = ''
-              export PATH=/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
-              # The daemon runs as root, and libgit2 refuses to open a repo owned
-              # by another user unless SUDO_UID matches the owner. Mimic an
-              # interactive `sudo darwin-rebuild` so the git+file flake input opens.
-              export SUDO_USER=bhuvansa
-              export SUDO_UID=$(id -u bhuvansa)
-              cd /Users/bhuvansa/.dotfiles || exit 1
-              /run/current-system/sw/bin/nix flake update
-              chown bhuvansa:staff flake.lock
-              /run/current-system/sw/bin/darwin-rebuild switch --flake /Users/bhuvansa/.dotfiles#m1airb
-            '';
             serviceConfig = {
+              # Activation needs Full Disk Access to update /Applications/Nix Apps.
+              # TCC attributes it to the job's main process, so keep Apple's
+              # /bin/bash as the parent (no `exec`, which would hand it to the nix
+              # store bash) and grant /bin/bash Full Disk Access in System Settings.
+              ProgramArguments = [
+                "/bin/bash"
+                "-c"
+                "/bin/wait4path /nix/store && ${pkgs.writeShellScript "dotfiles-auto-update" ''
+                  export PATH=/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin
+                  # The daemon runs as root, and libgit2 refuses to open a repo owned
+                  # by another user unless SUDO_UID matches the owner. Mimic an
+                  # interactive `sudo darwin-rebuild` so the git+file flake input opens.
+                  export SUDO_USER=bhuvansa
+                  export SUDO_UID=$(id -u bhuvansa)
+                  cd /Users/bhuvansa/.dotfiles || exit 1
+                  /run/current-system/sw/bin/nix flake update
+                  chown bhuvansa:staff flake.lock
+                  /run/current-system/sw/bin/darwin-rebuild switch --flake /Users/bhuvansa/.dotfiles#m1airb
+                ''}; exit $?"
+              ];
               StartCalendarInterval = [ { Hour = 9; Minute = 0; } ];
               RunAtLoad = false;
               StandardOutPath = "/var/log/dotfiles-auto-update.log";
@@ -237,6 +255,7 @@
             dock.autohide-delay = 0.0;
             dock.autohide-time-modifier = 0.0;
             dock.mru-spaces = false;
+            dock.orientation = "right";
             dock.persistent-apps = [
               "/Applications/Zed.app"
             ];
@@ -263,6 +282,10 @@
           {
             nix-homebrew = {
               enable = true;
+              package = brew-src // {
+                name = "brew-7.0.16";
+                version = "7.0.16";
+              };
               # enableRosetta = true;
               user = "bhuvansa";
               taps = {

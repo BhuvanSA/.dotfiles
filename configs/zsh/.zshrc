@@ -70,3 +70,7 @@ eval "$(fzf --zsh)"
 if [ "$TERM_PROGRAM" != "Apple_Terminal" ]; then
   eval "$(oh-my-posh init zsh --config $HOME/.dotfiles/configs/ohmyposh/zen.toml)"
 fi
+
+# zoxide — replaces `cd` with smart jumping (`cd foo` jumps to best match, `cdi` for interactive picker)
+# Must stay at the end of the file, after other shell hooks.
+eval "$(zoxide init --cmd cd zsh)"
