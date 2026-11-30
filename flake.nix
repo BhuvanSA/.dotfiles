@@ -108,6 +108,7 @@
             pkgs.fzf
             pkgs.gh
             pkgs.google-cloud-sdk
+            pkgs.t3code
             pkgs.gws
             pkgs.ghostty-bin
             pkgs.iterm2
@@ -257,9 +258,13 @@
             dock.mru-spaces = false;
             dock.orientation = "right";
             dock.persistent-apps = [
-              "/Applications/Zed.app"
+              "/Applications/Nix Apps/Zed.app"
             ];
             NSGlobalDomain."AppleSpacesSwitchOnActivate" = false;
+
+            # Tap to click (built-in + Bluetooth trackpad, plus global tap behavior)
+            trackpad.Clicking = true;
+            NSGlobalDomain."com.apple.mouse.tapBehavior" = 1;
 
             menuExtraClock = {
               ShowSeconds = true;
@@ -269,6 +274,13 @@
           # The platform the configuration will be used on.
           nixpkgs.hostPlatform = "aarch64-darwin";
           system.primaryUser = "bhuvansa";
+
+          # Tap to click also needs the per-host (ByHost) global key, which
+          # system.defaults can't write. macOS only applies trackpad prefs to
+          # the driver at login, so a logout is needed after the first switch.
+          system.activationScripts.postActivation.text = ''
+            sudo -u bhuvansa defaults -currentHost write NSGlobalDomain com.apple.mouse.tapBehavior -int 1
+          '';
         };
     in
     {
