@@ -235,6 +235,7 @@
               "google-chrome"
               "karabiner-elements"
               "requestly"
+              "libreoffice"
             ];
             masApps = {
               # "Dropover" = 1355679052;
