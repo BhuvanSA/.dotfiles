@@ -110,6 +110,10 @@
             pkgs.google-cloud-sdk
             pkgs.t3code
             pkgs.gws
+            pkgs.herdr-desktop
+            # herdr-desktop bundles herdr-core but doesn't put `hc` on PATH; the
+            # Herdr phone app SSHes in and runs `hc`, so it must be on PATH.
+            pkgs.herdr-core
             pkgs.ghostty-bin
             pkgs.iterm2
             pkgs.jq
@@ -150,6 +154,12 @@
 
           # Touch ID for sudo (writes /etc/pam.d/sudo_local, survives macOS updates)
           security.pam.services.sudo_local.touchIdAuth = true;
+
+          # Tailscale daemon (CLI only, no menu bar app) so the phone can reach
+          # this Mac over the tailnet. The Herdr phone app talks to herdr-core
+          # over SSH, and only this open-source tailscaled can be a Tailscale
+          # SSH server on macOS. One-time: `sudo tailscale up --ssh` (persists).
+          services.tailscale.enable = true;
 
           # Necessary for using flakes on this system.
           nix.settings.experimental-features = "nix-command flakes";
