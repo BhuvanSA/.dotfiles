@@ -110,7 +110,9 @@
             pkgs.google-cloud-sdk
             pkgs.t3code
             pkgs.gws
-            pkgs.herdr-desktop
+            # Official prebuilt app; nixpkgs' herdr-desktop is too old for
+            # herdr-t3. See pkgs/herdr-desktop.nix for when to drop it.
+            (pkgs.callPackage ./pkgs/herdr-desktop.nix { })
             # herdr-desktop bundles herdr-core but doesn't put `hc` on PATH; the
             # Herdr phone app SSHes in and runs `hc`, so it must be on PATH.
             pkgs.herdr-core
