@@ -295,8 +295,15 @@
           # Tap to click also needs the per-host (ByHost) global key, which
           # system.defaults can't write. macOS only applies trackpad prefs to
           # the driver at login, so a logout is needed after the first switch.
+          #
+          # Night Shift: sunset-to-sunrise schedule at the warmest temperature.
+          # It lives in root's CoreBrightness plist keyed by user UUID, which
+          # system.defaults can't reach; nightlight sets it via the private API
+          # (applies live, no logout).
           system.activationScripts.postActivation.text = ''
             sudo -u bhuvansa defaults -currentHost write NSGlobalDomain com.apple.mouse.tapBehavior -int 1
+            sudo -u bhuvansa ${pkgs.nightlight}/bin/nightlight schedule start
+            sudo -u bhuvansa ${pkgs.nightlight}/bin/nightlight temp 100
           '';
         };
     in
