@@ -82,6 +82,10 @@
           # $ nix-env -qaP | grep wget
           environment.systemPackages = [
             pkgs.actionlint
+            # Browser automation CLI for agents (agent-browser skill). Its
+            # Chrome for Testing lives outside nix in ~/.agent-browser; on a
+            # fresh machine run `agent-browser install` once to fetch it.
+            pkgs.agent-browser
             # `az self-test` (installCheckPhase) crashes with SIGABRT during
             # Python 3.14 interpreter shutdown on the macOS 27 beta — the check
             # passes functionally, only the exit aborts. The extension override
