@@ -9,8 +9,6 @@
     claude-code.url = "github:sadjow/claude-code-nix";
     claude-code.inputs.nixpkgs.follows = "nixpkgs";
 
-    opencode-nix.url = "github:nklmilojevic/opencode-nix";
-    opencode-nix.inputs.nixpkgs.follows = "nixpkgs";
 
     # Pinned to the last nixpkgs rev Hydra actually built zed-editor for on
     # aarch64-darwin (2026-09-11, zed 1.19.2). Newer nixos-unstable revs change
@@ -46,7 +44,6 @@
       nixpkgs,
       nixpkgs-zed,
       claude-code,
-      opencode-nix,
       # mac-app-util,
       nix-homebrew,
       brew-src,
@@ -100,7 +97,7 @@
             pkgs.bun
             pkgs.cloudflared
             claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default
-            opencode-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
+            pkgs.opencode
             pkgs.cocoapods
             pkgs.ffmpeg-headless
             pkgs.rabbitmq-server
@@ -172,11 +169,9 @@
 
           # Extra binary caches
           nix.settings.substituters = [
-            "https://opencode-nix-cache.cachix.org"
             "https://nix-community.cachix.org"
           ];
           nix.settings.trusted-public-keys = [
-            "opencode-nix-cache.cachix.org-1:Wq9yk7XD0pg457w4D5HV2OJVj++tl70tfzde1SrfYX8="
             "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
           ];
 
