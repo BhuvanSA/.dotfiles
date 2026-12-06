@@ -220,6 +220,42 @@
             };
           };
 
+          # Herdr customizations (configs/herdr/apply.py): my mods (bg-hold,
+          # settle-park) and small edits to the herdr-t3 layout's mods. Reinstalling
+          # herdr-t3 overwrites those files; this agent watches them and re-applies
+          # within seconds. apply.py is idempotent and does nothing without Herdr.
+          launchd.user.agents.herdr-customs = {
+            serviceConfig = {
+              ProgramArguments = [
+                "${pkgs.python3}/bin/python3"
+                "/Users/bhuvansa/.dotfiles/configs/herdr/apply.py"
+              ];
+              WatchPaths = map (p: "/Users/bhuvansa/.config/herdr-app/" + p) [
+                "mods"
+                "layouts"
+                "layouts/herdr-t3.json"
+                "mods/t3-agents"
+                "mods/t3-agents/tree.js"
+                "mods/t3-agents/main.js"
+                "mods/t3-agents/rows.js"
+                "mods/t3-inbox"
+                "mods/t3-inbox/tree.js"
+                "mods/t3-inbox/main.js"
+                "mods/t3-inbox/row-model.js"
+                "mods/t3-menu"
+                "mods/t3-menu/tree.js"
+                "mods/t3-menu/main.js"
+                "mods/t3-tabs/tree.js"
+                "mods/t3-pane/tree.js"
+                "mods/t3-picker/tree.js"
+                "mods/t3-actions/tree.js"
+              ];
+              RunAtLoad = true;
+              StandardOutPath = "/Users/bhuvansa/.config/herdr-app-customs.log";
+              StandardErrorPath = "/Users/bhuvansa/.config/herdr-app-customs.log";
+            };
+          };
+
           # Font configuration
           fonts = {
             packages = [
@@ -299,6 +335,7 @@
             sudo -u bhuvansa defaults -currentHost write NSGlobalDomain com.apple.mouse.tapBehavior -int 1
             sudo -u bhuvansa ${pkgs.nightlight}/bin/nightlight schedule start
             sudo -u bhuvansa ${pkgs.nightlight}/bin/nightlight temp 100
+            sudo -u bhuvansa ${pkgs.python3}/bin/python3 /Users/bhuvansa/.dotfiles/configs/herdr/apply.py || true
           '';
         };
     in
