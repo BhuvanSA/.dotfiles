@@ -94,6 +94,7 @@
             ]).overrideAttrs (_: {
               doInstallCheck = false;
             }))
+            pkgs.blender
             pkgs.bun
             pkgs.cloudflared
             claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default
