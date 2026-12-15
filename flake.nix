@@ -9,6 +9,10 @@
     claude-code.url = "github:sadjow/claude-code-nix";
     claude-code.inputs.nixpkgs.follows = "nixpkgs";
 
+    # Multi-account proxy for Claude Code/Codex; upstream ships its own flake.
+    teamclaude.url = "github:KarpelesLab/teamclaude";
+    teamclaude.inputs.nixpkgs.follows = "nixpkgs";
+
 
     # Pinned to the last nixpkgs rev Hydra actually built zed-editor for on
     # aarch64-darwin (2026-09-11, zed 1.19.2). Newer nixos-unstable revs change
@@ -44,6 +48,7 @@
       nixpkgs,
       nixpkgs-zed,
       claude-code,
+      teamclaude,
       # mac-app-util,
       nix-homebrew,
       brew-src,
@@ -98,6 +103,7 @@
             pkgs.bun
             pkgs.cloudflared
             claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default
+            teamclaude.packages.${pkgs.stdenv.hostPlatform.system}.default
             pkgs.opencode
             pkgs.cocoapods
             pkgs.ffmpeg-headless
