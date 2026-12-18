@@ -324,6 +324,12 @@
             menuExtraClock = {
               ShowSeconds = true;
             };
+
+            # Agent host: an unattended macOS install reboots the Mac and kills
+            # every running agent (27.3 did this on 2026-12-14). Updates still
+            # download; install them by hand. Security responses (Critical/
+            # ConfigData) stay on — they don't force a restart.
+            SoftwareUpdate.AutomaticallyInstallMacOSUpdates = false;
           };
 
           # The platform the configuration will be used on.
@@ -338,7 +344,16 @@
           # It lives in root's CoreBrightness plist keyed by user UUID, which
           # system.defaults can't reach; nightlight sets it via the private API
           # (applies live, no logout).
+          #
+          # Agent host power (AC only; battery keeps macOS defaults): the display
+          # turns off after 10 min but the system never idle-sleeps, so agents
+          # spawned from the phone keep running. A closed lid still sleeps.
+          # nix-darwin's power.sleep.* uses systemsetup, which sets both power
+          # sources, hence raw pmset -c. The screen still locks when the display
+          # turns off; that doesn't pause processes.
           system.activationScripts.postActivation.text = ''
+            pmset -c sleep 0 displaysleep 10 disksleep 0 womp 1 tcpkeepalive 1
+            pmset -a ttyskeepawake 1
             sudo -u bhuvansa defaults -currentHost write NSGlobalDomain com.apple.mouse.tapBehavior -int 1
             sudo -u bhuvansa ${pkgs.nightlight}/bin/nightlight schedule start
             sudo -u bhuvansa ${pkgs.nightlight}/bin/nightlight temp 100
