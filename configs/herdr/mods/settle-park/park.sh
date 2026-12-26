@@ -13,6 +13,23 @@ sid=$1
 shift
 
 printf '\033]7501;app=claude-code:state=idle\007'
+# The conversation's title (its last /rename, else Claude's own), so the card keeps its name while parked.
+title=$(python3 -c '
+import glob, json, os, sys
+paths = glob.glob(os.path.expanduser("~/.claude/projects/*/" + sys.argv[1] + ".jsonl"))
+title = {}
+for line in open(paths[0], encoding="utf-8", errors="replace") if paths else []:
+    if "\"custom-title\"" in line or "\"ai-title\"" in line:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        for k in ("customTitle", "aiTitle"):
+            if d.get(k):
+                title[k] = d[k]
+print(title.get("customTitle") or title.get("aiTitle") or "")
+' "$sid" 2>/dev/null)
+[ -n "$title" ] && printf '\033]2;%s\007' "$title"
 printf '\033[2J\033[H'
 printf '\n  \033[1m⏸  Parked\033[0m: this agent was settled, so its Claude process was stopped to free memory.\n'
 if [ "$sid" = "-" ]; then

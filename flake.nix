@@ -99,7 +99,6 @@
             ]).overrideAttrs (_: {
               doInstallCheck = false;
             }))
-            pkgs.blender
             pkgs.bun
             pkgs.cloudflared
             claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default
@@ -228,7 +227,7 @@
           };
 
           # Herdr customizations (configs/herdr/apply.py): my mods (bg-hold,
-          # settle-park) and small edits to the herdr-t3 layout's mods. Reinstalling
+          # settle-park, pr-index) and small edits to the herdr-t3 layout's mods. Reinstalling
           # herdr-t3 overwrites those files; this agent watches them and re-applies
           # within seconds. apply.py is idempotent and does nothing without Herdr.
           launchd.user.agents.herdr-customs = {
@@ -256,6 +255,12 @@
                 "mods/t3-pane/tree.js"
                 "mods/t3-picker/tree.js"
                 "mods/t3-actions/tree.js"
+                "mods/t3-inbox/row-view.js"
+                "mods/t3-inbox/filter.js"
+                "mods/t3-inbox/list-view.js"
+                "mods/t3-inbox/drag.js"
+                "mods/t3-picker"
+                "mods/t3-picker/main.js"
               ];
               RunAtLoad = true;
               StandardOutPath = "/Users/bhuvansa/.config/herdr-app-customs.log";
@@ -290,6 +295,10 @@
               "karabiner-elements"
               "requestly"
               "libreoffice"
+              "stats" # menu bar monitor; trimmed to Sensors -> fan RPM only
+              # Blender from its official build: nixpkgs builds jolt-physics against the macOS 14.4 SDK, and
+              # Jolt 5.6 needs 15's Metal API (MTLPipelineOptionBindingInfo), so blender stopped building (Dec 2026).
+              "blender"
             ];
             masApps = {
               # "Dropover" = 1355679052;

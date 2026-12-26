@@ -1,7 +1,9 @@
 #!/bin/sh
 # Labels the herdr terminal this Claude runs in with its session id and transcript
 # (`claude.session=<id>`, `claude.transcript=<path>`), so a parked pane can resume
-# the same conversation.
+# the same conversation. Also `claude.pid` (bg-hold finds its shells without asking the core), `claude.shell=<the
+# terminal's shell pid>` and `claude.flags=<its argv>`, so after a
+# reboot or Herdr restart settle-park can tell which terminals lost their Claude and resume them with the same flags.
 # Used by ~/.config/herdr-app/mods/settle-park. Runs on every SessionStart,
 # so /clear, /resume and forks keep the label current.
 #
@@ -27,7 +29,10 @@ if not sid or hook.get("agent_id"):
 term = os.environ["HC_TERMINAL_ID"]
 try:
     got = subprocess.run(["hc", "get", term, "--json"], capture_output=True, text=True, timeout=3)
-    fg = (json.loads(got.stdout).get("foreground") or {}).get("pid")
+    info = json.loads(got.stdout)
+    fgd = info.get("foreground") or {}
+    shell = info.get("pid") or ""
+    fg = fgd.get("pid")
 except Exception:
     sys.exit(0)
 if not fg:
@@ -37,7 +42,9 @@ if not fg:
 pid = os.getppid()
 for _ in range(8):
     if pid == fg:
-        labels = ["claude.session=" + sid, "claude.transcript=" + (hook.get("transcript_path") or "")]
+        labels = ["claude.session=" + sid, "claude.transcript=" + (hook.get("transcript_path") or ""),
+                  "claude.shell=" + str(shell), "claude.pid=" + str(fg),
+                  "claude.flags=" + " ".join((fgd.get("argv") or [])[1:])]
         subprocess.run(["hc", "label", term, *labels], capture_output=True, timeout=3)
         break
     try:

@@ -14,12 +14,28 @@
 // writes on every SessionStart; for a Claude started before the hook, ~/.claude/sessions/<pid>.json,
 // then a `claude --resume <id>` command line.
 // State lives in labels on the terminal (`parked=<session>`), so it's visible with `hc get <t>`.
+//
+//   revive:  after a reboot, an OS update or a Herdr restart, terminals come back as bare new shells, so each
+//            agent's card drops out of the Inbox. A terminal whose idle shell isn't the one its Claude ran in
+//            (`claude.shell` label: the hook and this mod record the shell's pid) gets park.sh again, with the
+//            session and flags it had: its card comes back parked, and Enter resumes it.
+//            A Claude you quit yourself leaves the same shell behind, so it stays quit.
+//
+//   dedupe:  one conversation, one tab. When two terminals hold the same Claude session (a live Claude, or park.sh
+//            standing in for one), say a new tab resumed an old conversation, the others are closed: the transcript
+//            is the same file, so nothing is lost, and no copy is left behind that nobody looks at. The one kept is
+//            the one in view, else a working or blocked one, else a live Claude over a parked one, else the latest
+//            used. A working or blocked copy, or the one in view, is never closed; two of those are left alone.
 
 import { View, div } from "gpui-kit";
 import { terminals, focused, hc, exec, notify, checking, appHome, home, readTextFile } from "herdr";
 
 const GRACE_MS = 60_000; // time to Undo a settle before its Claude is stopped
 const SWEEP_MS = 3_000;
+const REVIVE_AT_MS = [3_000, 15_000]; // after start; then every REVIVE_MS (Herdr's core can restart on its own)
+const REVIVE_MS = 60_000;
+const QUIT_RECHECK_MS = 15 * 60_000;
+const DEFAULT_FLAGS = ["--dangerously-skip-permissions"]; // for terminals labelled before the hook kept flags
 
 // Flags worth carrying into `claude --resume`. Anything else (a prompt, --print, --continue, an old
 // --resume id) must not be replayed.
@@ -43,6 +59,9 @@ export function resumeId(argv) {
 }
 
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const isAgent = (t) => t.program?.key === "claude" || t.report?.app === "claude-code" || t.status?.app === "claude-code" || t.agent === "claude-code";
+const isPark = (fg) => /\/settle-park\/park\.sh$/.test(fg?.argv?.[1] ?? "");
+const wordOf = (t) => (typeof t.status === "string" ? t.status : t.status?.state);
 const isClaude = (fg) => /claude/.test(fg?.name ?? "") || /(^|\/)claude$/.test(fg?.argv?.[0] ?? "");
 const nameOf = (t) => t.labels?.where ?? t.title ?? t.address;
 
@@ -72,16 +91,116 @@ export default class SettlePark extends View {
   init(_props, cx) {
     this.inFlight = new Set();
     this.gaveUp = new Map(); // address -> the settled label it failed on; retried once that changes
+    this.dupSeen = new Map(); // session -> the terminals and states last looked at for it, so each set is checked once
+    this.quitShells = new Set(); // terminals whose bare shell is the one their Claude was quit back to; forgotten every QUIT_RECHECK_MS
     if (checking()) return;
     cx.timer.every(SWEEP_MS, (cx) => this.sweep(cx));
+    const revive = () => this.revive().catch((e) => notify({ title: "Couldn't revive agents", body: String(e?.message ?? e), level: "warning" }));
+    for (const ms of REVIVE_AT_MS) cx.spawn(async (cx) => { await cx.sleep(ms); await revive(); });
+    cx.timer.every(REVIVE_MS, () => { revive(); });
+    // A core restart (without the app's) brings new shells under the same labels: look again now and then.
+    cx.timer.every(QUIT_RECHECK_MS, () => { this.quitShells.clear(); });
+  }
+
+  // Put park.sh back in every terminal that lost its Claude to a reboot. See `revive` at the top.
+  async revive() {
+    if (this.reviving) return;
+    this.reviving = true;
+    try {
+      await this.reviveAll();
+    } finally {
+      this.reviving = false;
+    }
+  }
+
+  async reviveAll() {
+    const revived = [];
+    for (const t of terminals()) {
+      const a = t.address;
+      if (t.state !== "live" || a.includes("/") || this.inFlight.has(a)) continue;
+      const L = t.labels ?? {};
+      const session = L.parked || L["claude.session"];
+      // Only a terminal with no agent reporting can be a bare shell: a live Claude or park.sh is skipped without asking
+      // the core, and so is a shell already found to be the one its Claude was quit back to (until the next recheck).
+      if (!session || isAgent(t) || this.quitShells.has(a)) continue;
+      const g = await getTerminal(a).catch(() => null);
+      if (g && L["claude.shell"] === String(g.pid)) this.quitShells.add(a);
+      // Only a bare shell, and a new one: anything in the foreground (a Claude, park.sh, a dev server) is left alone,
+      // and so is the shell a Claude was quit back to.
+      if (!g?.foreground || g.foreground.pid !== g.pid || L["claude.shell"] === String(g.pid)) continue;
+      const id = session === "-" || (await hasTranscript(session, L["claude.transcript"])) ? session : "-";
+      const flags = L["claude.flags"] != null ? carriedFlags(["claude", ...L["claude.flags"].split(" ").filter(Boolean)]) : DEFAULT_FLAGS;
+      await hc(["label", a, `claude.shell=${g.pid}`]);
+      const line = [" sh", quote(`${appHome()}/mods/settle-park/park.sh`), quote(id), ...flags.map(quote)].join(" ");
+      await hc(["keys", a, "ctrl+u"]); // whatever was left typed on the prompt would be glued to the line
+      if ((await hc(["send", a, line])).code === 0) revived.push(nameOf(t));
+    }
+    if (revived.length) notify({
+      title: revived.length === 1 ? `Brought back ${revived[0]}` : `Brought back ${revived.length} agents`,
+      body: "Their Claude stopped when the computer restarted. Press Enter in a pane (or Unsettle its card) to resume it.",
+      level: "info", timeout: 8000,
+    });
   }
 
   render() {
     return div();
   }
 
+  // Terminals sharing a session, by their labels; each such set (as it stands) is looked at once.
+  findDuplicates(all, here, cx) {
+    const by = new Map();
+    for (const t of all) {
+      const L = t.labels ?? {}, sid = L.parked || L["claude.session"];
+      if (t.state !== "live" || t.address.includes("/") || !sid || sid === "-" || this.inFlight.has(t.address)) continue;
+      if (!by.has(sid)) by.set(sid, []);
+      by.get(sid).push(t);
+    }
+    for (const [sid, ts] of by) {
+      if (ts.length < 2) { this.dupSeen.delete(sid); continue; }
+      const sig = ts.map((t) => `${t.address}:${wordOf(t)}:${t.turn ?? 0}:${t.address === here}`).sort().join(",");
+      if (this.dupSeen.get(sid) === sig) continue;
+      this.dupSeen.set(sid, sig);
+      for (const t of ts) this.inFlight.add(t.address);
+      cx.spawn(async () => {
+        try {
+          await this.dedupe(sid, ts, here);
+        } catch (e) {
+          notify({ title: "Couldn't close a duplicate tab", body: String(e?.message ?? e), level: "warning" });
+        } finally {
+          for (const t of ts) this.inFlight.delete(t.address);
+        }
+      });
+    }
+  }
+
+  async dedupe(sid, ts, here) {
+    const held = [];
+    for (const t of ts) {
+      const g = await getTerminal(t.address).catch(() => null);
+      const kind = isClaude(g?.foreground) ? 2 : isPark(g?.foreground) ? 1 : 0; // a bare shell's label is stale
+      if (kind) held.push({ t, kind, busy: ["working", "blocked"].includes(wordOf(t)), at: Math.max(t.status_ms ?? 0, g.created_ms ?? 0) });
+    }
+    if (held.length < 2) return;
+    const rank = (h) => (h.t.address === here ? 8 : 0) + (h.busy ? 4 : 0) + h.kind;
+    held.sort((x, y) => rank(y) - rank(x) || y.at - x.at);
+    const close = held.slice(1).filter((h) => !h.busy && h.t.address !== here);
+    if (!close.length) return;
+    for (const h of close) {
+      const r = await hc(["kill", h.t.address]);
+      if (r.code !== 0) throw new Error(r.stderr.trim() || `hc kill ${h.t.address} failed`);
+      await hc(["rm", h.t.address]).catch(() => {});
+    }
+    const keep = nameOf(held[0].t);
+    notify({
+      title: close.length === 1 ? `Closed a duplicate of ${keep}` : `Closed ${close.length} duplicates of ${keep}`,
+      body: "The same Claude conversation was open in more than one tab; it stays in this one.",
+      level: "info", timeout: 6000,
+    });
+  }
+
   sweep(cx) {
     const now = Date.now(), all = terminals(), here = focused()?.terminal;
+    this.findDuplicates(all, here, cx);
     const hasHelpers = new Set(all.filter((k) => k.state === "live" && k.parent).map((k) => k.parent));
     const toPark = [];
     for (const t of all) {
