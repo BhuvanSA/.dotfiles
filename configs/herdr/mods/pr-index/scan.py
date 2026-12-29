@@ -95,7 +95,7 @@ def save_cache(c, raw):
     write_if_changed(CACHE, json.dumps(c, separators=(",", ":")), raw)
 
 
-def transcript_of(labels, pid):
+def transcript_of(labels, pid, paths=None):
     path = labels.get("claude.transcript")
     if path and os.path.exists(path):
         return path
@@ -108,7 +108,11 @@ def transcript_of(labels, pid):
             sid = None
     if not sid or sid == "-":
         return None
+    if paths is not None and sid in paths and os.path.exists(paths[sid]):
+        return paths[sid]
     found = glob.glob(os.path.join(HOME, ".claude", "projects", "*", f"{sid}.jsonl"))
+    if found and paths is not None:
+        paths[sid] = found[0]
     return found[0] if found else None
 
 
@@ -268,7 +272,7 @@ def main():
     memo, sessions, seen = {}, [], set()
     for t in live_terminals():
         labels = t.get("labels") or {}
-        path = transcript_of(labels, labels.get("claude.pid"))
+        path = transcript_of(labels, labels.get("claude.pid"), cache.setdefault("paths", {}))
         if not path:
             continue
         entry = cache["files"].setdefault(path, {})
@@ -279,6 +283,7 @@ def main():
         seen.add(path)
         sessions.append((t["address"], entry, origin_repo(t.get("cwd"), memo, remotes)))
     cache["files"] = {p: e for p, e in cache["files"].items() if p in seen}
+    cache["paths"] = {k: v for k, v in cache.get("paths", {}).items() if v in seen}
 
     owners = {r.split("/")[0].lower() for r in memo.values() if r}
     result, wanted, search = {}, set(), {}

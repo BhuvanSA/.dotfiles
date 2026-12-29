@@ -35,7 +35,7 @@ const SWEEP_MS = 3_000;
 const REVIVE_AT_MS = [3_000, 15_000]; // after start; then every REVIVE_MS (Herdr's core can restart on its own)
 const REVIVE_MS = 60_000;
 const QUIT_RECHECK_MS = 15 * 60_000;
-const DEFAULT_FLAGS = ["--dangerously-skip-permissions"]; // for terminals labelled before the hook kept flags
+const DEFAULT_FLAGS = ["--dangerously-skip-permissions"]; // what an unlabelled terminal ran (the hook only labels other flags)
 
 // Flags worth carrying into `claude --resume`. Anything else (a prompt, --print, --continue, an old
 // --resume id) must not be replayed.
@@ -129,7 +129,8 @@ export default class SettlePark extends View {
       // and so is the shell a Claude was quit back to.
       if (!g?.foreground || g.foreground.pid !== g.pid || L["claude.shell"] === String(g.pid)) continue;
       const id = session === "-" || (await hasTranscript(session, L["claude.transcript"])) ? session : "-";
-      const flags = L["claude.flags"] != null ? carriedFlags(["claude", ...L["claude.flags"].split(" ").filter(Boolean)]) : DEFAULT_FLAGS;
+      // No label: the usual flags (the hook leaves them out). "-": none.
+      const f = L["claude.flags"], flags = f == null || f === "" ? DEFAULT_FLAGS : f === "-" ? [] : carriedFlags(["claude", ...f.split(" ").filter(Boolean)]);
       await hc(["label", a, `claude.shell=${g.pid}`]);
       const line = [" sh", quote(`${appHome()}/mods/settle-park/park.sh`), quote(id), ...flags.map(quote)].join(" ");
       await hc(["keys", a, "ctrl+u"]); // whatever was left typed on the prompt would be glued to the line

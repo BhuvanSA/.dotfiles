@@ -1,6 +1,6 @@
 #!/bin/sh
 # Labels the herdr terminal this Claude runs in with its session id and transcript
-# (`claude.session=<id>`, `claude.transcript=<path>`), so a parked pane can resume
+# (`claude.session=<id>`), so a parked pane can resume
 # the same conversation. Also `claude.pid` (bg-hold finds its shells without asking the core), `claude.shell=<the
 # terminal's shell pid>` and `claude.flags=<its argv>`, so after a
 # reboot or Herdr restart settle-park can tell which terminals lost their Claude and resume them with the same flags.
@@ -38,13 +38,30 @@ except Exception:
 if not fg:
     sys.exit(0)
 
+# As carriedFlags in settle-park: what is worth replaying into `claude --resume`.
+CARRIED = {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--verbose", "--ide", "--chrome", "--no-chrome"}
+VALUED = {"--model", "--permission-mode", "--add-dir", "--agent", "--settings", "--mcp-config", "--plugin-dir"}
+DEFAULT_FLAGS = "--dangerously-skip-permissions"
+
 # Walk up from this hook to see whether the terminal foreground process is an ancestor.
 pid = os.getppid()
 for _ in range(8):
     if pid == fg:
-        labels = ["claude.session=" + sid, "claude.transcript=" + (hook.get("transcript_path") or ""),
-                  "claude.shell=" + str(shell), "claude.pid=" + str(fg),
-                  "claude.flags=" + " ".join((fgd.get("argv") or [])[1:])]
+        # Labels are copied into every mod on every draw, for every terminal: keep them short. The transcript is found
+        # from the session id; flags are kept only when other than the usual --dangerously-skip-permissions ("-": none).
+        argv, flags, i = fgd.get("argv") or [], [], 1
+        while i < len(argv):
+            a = argv[i]; name = a.split("=", 1)[0]
+            if a in CARRIED:
+                flags.append(a)
+            elif name in VALUED:
+                flags += [a] if "=" in a else argv[i:i + 2]
+                i += 0 if "=" in a else 1
+            i += 1
+        flags = " ".join(flags)
+        labels = ["claude.session=" + sid, "claude.shell=" + str(shell), "claude.pid=" + str(fg),
+                  "claude.flags=" + ("" if flags == DEFAULT_FLAGS else flags or "-"),
+                  "claude.transcript=", "claude.boot=", "claude.ask="]
         subprocess.run(["hc", "label", term, *labels], capture_output=True, timeout=3)
         break
     try:

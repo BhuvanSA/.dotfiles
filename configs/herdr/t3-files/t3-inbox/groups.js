@@ -8,7 +8,7 @@
 //
 // Source of truth: ~/.dotfiles/configs/herdr/t3-files/t3-inbox/groups.js (apply.py copies it into t3-inbox).
 
-import { shared, terminals, spaces, home } from "herdr";
+import { shared, home } from "herdr";
 
 /** Edit these: one entry per group that spans folders or spaces. Folders start with ~ or /. */
 export const GROUPS = [
@@ -21,28 +21,19 @@ export const GROUPS = [
 
 const base = (path) => String(path ?? "").replace(/\/+$/, "").split("/").pop() || "~";
 
-/** read() once per synchronous draw: later calls in the same draw get the same value; the next draw reads again. */
-export function perDraw(read) {
-  let value, held = false, at = 0;
-  return () => {
-    if (!held || Date.now() - at > 200) {
-      value = read();
-      held = true;
-      at = Date.now();
-      Promise.resolve().then(() => { held = false; });
-    }
-    return value;
-  };
+/** a => its group's name, from the terminals and spaces the caller's draw already read (each read copies them all). */
+const grouped = new WeakMap();
+export function grouper(all, sp) {
+  let g = grouped.get(all);
+  if (!g) grouped.set(all, (g = makeGrouper(all, sp)));
+  return g;
 }
 
-/** a => its group's name. One per draw: terminals(), spaces() and the titles are read once, however often it's asked. */
-export const grouper = perDraw(makeGrouper);
-
-function makeGrouper() {
+function makeGrouper(all, sp) {
   const h = home();
   const rules = GROUPS.map((g) => ({ ...g, folders: (g.folders ?? []).map((f) => f.replace(/^~(?=\/|$)/, h).replace(/\/+$/, "")) }));
-  const term = new Map(terminals().map((t) => [t.address, t]));
-  const space = new Map(spaces().map((s) => [s.id, s]));
+  const term = new Map(all.map((t) => [t.address, t]));
+  const space = new Map(sp.map((s) => [s.id, s]));
   const titles = shared("t3.sessionIndex")?.titles ?? {};
   const memo = new Map();
   return (a) => {

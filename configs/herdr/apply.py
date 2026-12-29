@@ -43,12 +43,20 @@ TREE_NEW = '''import { shared } from "herdr";
 
 // A turn that failed needs the person as a question does. Programs report it as `error`; agents() has no such
 // word, so it's read from the terminal's own (terminals()). A finished agent still waiting on work it started is
-// working (heldWorking).
+// working (heldWorking), unless its turn ended handing the person a question in plain text (asked): then, unread, it
+// needs you, whatever shells it left running; read, it's idle.
 export const ownStatus = (word, address, all) => {
   const k = byParent(all).at.get(address);
   if (k?.status === "error") return "blocked";
-  return (word === "done" || word === "idle") && heldWorking(k, address) ? "working" : word;
+  if (word !== "done" && word !== "idle") return word;
+  const held = heldWorking(k, address);
+  if (held === "held") return "working";
+  if (asked(k)) return word === "done" ? "blocked" : word;
+  return held ? "working" : word;
 };
+
+// Its last turn ended asking the person something (claude.ask, written by ~/.claude/hooks/herdr-turn-ask.sh).
+export const asked = (k) => k?.labels?.["claude.ask"] === "1";
 
 // Why a finished agent still counts as working, or null: "held" by hand (the `hold=on:<turn>` label, until a later
 // turn ends), or "shell", one of its background shells still running (bg-hold publishes them in t3.bgShells), less
@@ -85,6 +93,14 @@ PATCHES = [
       return [address, { own, status, rank, held, since: this.changed[address]?.at ?? 0,'''),
         ('''    if (byPriority) rest.sort((x, y) => of(y).rank - of(x).rank || of(y).since - of(x).since || y.seq - x.seq);''',
          '''    if (byPriority) rest.sort((x, y) => of(y).rank - of(x).rank || Number(Boolean(of(x).held)) - Number(Boolean(of(y).held)) || of(y).since - of(x).since || y.seq - x.seq);'''),
+        # Behind the Inbox, look every 5s, not every second: each look copies every agent, terminal and space, and the times
+        # come from the core's changed_at anyway.
+        ("""      if (parts.stack?.active !== "inbox") return this.compute(parts);
+      this.observe();""",
+         """      if (parts.stack?.active !== "inbox") return this.compute(parts);
+      if (Date.now() - (this.observedAt ?? 0) < 5000) return;
+      this.observedAt = Date.now();
+      this.observe();"""),
     ]),
     ("t3-agents/rows.js", [
         ('''    const { status: st, own, viewed: on, pinned: isPinned, since } = facts.get(a.address);''',
@@ -107,6 +123,12 @@ import { loadSessionIndex } from "./session-index.js";"""),
     if (query) {""", """    const { query } = this.inline;
     if (query) {
       loadSessionIndex(cx);"""),
+        ("""      { scope, pins, workOpen: this.workOpen, napOpen: this.napOpen, open: this.open, limit: this.limit });""",
+         """      { scope, pins, workOpen: this.workOpen, napOpen: this.napOpen, open: this.open, limit: this.limit, all, sp });"""),
+        # The home copy's once-a-second compute (publishing rows for the tab bar) only while nothing draws the list: drawn,
+        # each redraw computes and publishes, and the tick was the biggest steady cost (a full compute, every second).
+        ("""        if (inboxMode) this.compute(cx, true, parts);""",
+         """        if (inboxMode && !inboxVisible(parts)) this.compute(cx, true, parts);"""),
     ]),
     ("t3-inbox/row-model.js", [
         ('x.working).sort((x, y) => y.begun - x.begun || byAddress(x, y));',
@@ -116,7 +138,7 @@ import { loadSessionIndex } from "./session-index.js";"""),
          'import { descendants, kidStatus, ownStatus, subAgents, treeStatus } from "./tree.js";\nimport { grouper, byGroup, foldGroups } from "./groups.js";'),
         ("""  // Shelves fold by default on this screen; the one in view stays out even folded or past the page, so it's never lost.""",
          """  // Each section's sessions grouped by project (groups.js), keeping the order above inside and between groups.
-  const group = grouper(), agentOf = (x) => x.a;
+  const group = grouper(all, sp), agentOf = (x) => x.a;
   for (const xs of [out, work, nap, put]) xs.splice(0, xs.length, ...byGroup(xs, group, agentOf));
   // Folded groups draw only their sessions that need you (groups.js). Active is drawn whole, so it's cut here; the
   // others keep every row for their counts and draw from folds.rows.
@@ -128,9 +150,18 @@ import { loadSessionIndex } from "./session-index.js";"""),
         ("  const page = open ? put.slice(0, limit) : [];", "  const page = open ? folds.rows.settled.slice(0, limit) : [];"),
         ("  return { next, ...Object.fromEntries(", "  return { next, groupHeads: folds.heads, groupNames: folds.names, settledShown: folds.rows.settled.length, settledRows: folds.rows.settled.map((x) => x.a), ...Object.fromEntries("),
         # Settled shows every session, not 10 then "Show more": easier to scan, and its groups fold instead.
-        ("export const FIRST = 10, MORE = 25;", "export const FIRST = Infinity, MORE = 25;"),
+        # Settled opens on its 15 latest (then 25 more a click): each redraw rebuilds every drawn card, and a hover or a
+        # status change redraws, so all ~80 made the open list lag. Search still looks through all of them.
+        ("export const FIRST = 10, MORE = 25;", "export const FIRST = 15, MORE = 25;"),
+        # groups.js gets the terminals and spaces compute already read: each terminals() read copies every terminal (~3ms).
+        ("export function inboxSections(every, { scope, pins, workOpen, napOpen, open, limit }) {",
+         "export function inboxSections(every, { scope, pins, workOpen, napOpen, open, limit, all = [], sp = [] }) {"),
     ]),
     # The drag lanes page Settled themselves: from the rows folded groups leave (groups.js), not every settled one.
+    # A Working time under a minute reads "<1m": a seconds count redrew the whole window every second.
+    ("t3-*/status-mark.js", [
+        ("""  return s < 60 ? `${s}s` : m < 60""", """  return s < 60 ? "<1m" : m < 60"""),
+    ]),
     ("t3-inbox/drag.js", [
         ("""  const page = view.open ? put.slice(0, size) : [];""", """  const page = view.open ? (model.settledRows ?? put).slice(0, size) : [];"""),
     ]),
@@ -350,6 +381,11 @@ import { toggleFold } from "./groups.js";"""),
          """for (const a of rows) { if (dragging && plan?.gap === a.address) b += gapH; shelf.push([a, "slim", b]); b += a.address === d?.from && dragging && plan ? 0 : heightOf("slim", a.address) + CARD_GAP - STACK; }"""),
         # Settled opens by default (a new key, so an old "closed" doesn't stick); a click still folds it, remembered.
         ("""localStorage.setItem("settled.open", String(view.open));""", """localStorage.setItem("settled.open.v2", String(view.open));"""),
+        # Redrawn when a Working time turns 1m; later minutes ride the minute tick (main.js), not one redraw per agent.
+        ("""  // When a drawn Working time next reads differently: by the second under a minute, then by the minute (status-mark.js took).""",
+         """  // When a drawn Working time next reads differently: at 1m (status-mark.js took); later minutes come with the minute tick."""),
+        ("""    return at + (s < 60 ? s + 1 : (Math.floor(s / 60) + 1) * 60) * 1000;""",
+         """    return s < 60 ? at + 60_000 : Infinity;"""),
     ]),
     ("t3-picker/main.js", [
         ("""    const mine = every.find((s) => s.active)?.machine ?? null;""",
@@ -464,16 +500,21 @@ def claude_hook():
     hooks = os.path.join(HOME, ".claude", "hooks")
     if not os.path.isdir(hooks):
         return
-    write_if_different(os.path.join(hooks, "herdr-session-label.sh"), read(os.path.join(HERE, "claude-hooks", "herdr-session-label.sh")))
+    for name in ("herdr-session-label.sh", "herdr-turn-ask.sh"):
+        write_if_different(os.path.join(hooks, name), read(os.path.join(HERE, "claude-hooks", name)))
     settings_path = os.path.join(HOME, ".claude", "settings.json")
     if not os.path.exists(settings_path):
         return
     settings = json.loads(read(settings_path))
-    start = settings.setdefault("hooks", {}).setdefault("SessionStart", [])
-    if "herdr-session-label.sh" in json.dumps(start):
-        return
-    start.append({"hooks": [{"type": "command", "command": f"sh '{hooks}/herdr-session-label.sh'", "timeout": 10}]})
-    write_if_different(settings_path, json.dumps(settings, indent=2) + "\n")
+    wanted = [("SessionStart", "herdr-session-label.sh"), ("Stop", "herdr-turn-ask.sh"), ("UserPromptSubmit", "herdr-turn-ask.sh")]
+    added = False
+    for event, name in wanted:
+        entries = settings.setdefault("hooks", {}).setdefault(event, [])
+        if name not in json.dumps(entries):
+            entries.append({"hooks": [{"type": "command", "command": f"sh '{hooks}/{name}'", "timeout": 10}]})
+            added = True
+    if added:
+        write_if_different(settings_path, json.dumps(settings, indent=2) + "\n")
 
 
 def main():
