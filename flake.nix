@@ -139,7 +139,8 @@
             pkgs.postgresql_18
             pkgs.pi-coding-agent
             pkgs.rustup
-            pkgs.rustlings
+            # rustlings 6.5.0's integration tests look for a file missing in the nix build sandbox (Dec 2026); the tool works.
+            (pkgs.rustlings.overrideAttrs { doCheck = false; })
             pkgs.smartmontools
             pkgs.tree
             pkgs.twilio-cli
