@@ -268,6 +268,24 @@
             };
           };
 
+          # Every 10 min: close processes agents left behind (session gone, idle, nobody connected:
+          # browsers, Blender, ffmpeg, Python, dev servers) and, every 6 h or when disk runs low,
+          # delete Claude scratch/temp folders untouched for 3 days. See bin/agent-reaper.
+          launchd.user.agents.agent-reaper = {
+            serviceConfig = {
+              ProgramArguments = [
+                "${pkgs.python3}/bin/python3"
+                "/Users/bhuvansa/.dotfiles/bin/agent-reaper"
+              ];
+              StartInterval = 600;
+              RunAtLoad = true;
+              Nice = 10;
+              ProcessType = "Background";
+              StandardOutPath = "/Users/bhuvansa/Library/Logs/agent-reaper.log";
+              StandardErrorPath = "/Users/bhuvansa/Library/Logs/agent-reaper.log";
+            };
+          };
+
           # Font configuration
           fonts = {
             packages = [

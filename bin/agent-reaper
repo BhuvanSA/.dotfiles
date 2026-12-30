@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""Free the memory and disk that coding agents leave behind.
+
+Agents start headless browsers, Blender, ffmpeg, Python, dev servers and fill scratch folders with renders. When a
+script crashes, a tool call times out or a session ends, some of it keeps running or stays on disk. Mole and poo
+already clean general dev junk (builds, caches, simulators); this covers what they don't: leftover *processes* and
+Claude Code's scratch and temp folders.
+
+PROCESSES (every run). Each process an agent starts inherits CLAUDE_PID, the pid of the Claude session that started
+it, even after it detaches. A process is closed only when ALL hold:
+  - its session is gone (CLAUDE_PID no longer a running claude), or, untagged, it's an automation browser whose
+    launcher is gone (parent is launchd) on a throwaway profile;
+  - it isn't a launchd job (your own background services) and doesn't match
+    ~/.config/agent-reaper/keep (one substring per line);
+  - its process tree holds no claude (a nested agent is never killed);
+  - it was already a candidate on an earlier run at least 15 minutes ago (same pid, same start time), and in that
+    time it used under 2% of one CPU: a render still working is left alone;
+  - no local client outside its own tree is connected to it (a browser tab on a dev server, a DevTools client);
+  - it has run at least 20 minutes.
+  More than 15 at once: closes nothing and notifies (something unusual is going on).
+
+DISK (every 6 hours, or sooner when free disk drops under 10% or 25 GB, at most every 15 minutes; poo's "guard"):
+  - Claude Code scratch folders (/private/tmp/claude-<uid>/s/<id>) and per-session folders
+    (/private/tmp/claude-<uid>/<project>/<session-id>) untouched for 3 days (--days), not used by a running session,
+    not anyone's working directory and not named by any running process;
+  - throwaway browser profiles and render temp folders (Puppeteer/Playwright/agent-browser profiles, Remotion
+    bundles, smoke-* Chrome profiles) untouched for 2 hours and not named by any running process.
+
+  agent-reaper              one run (what launchd does every 10 minutes)
+  agent-reaper --dry-run    list what would be closed or deleted, change nothing
+  agent-reaper --disk       include the disk sweep now
+Log: ~/Library/Logs/agent-reaper.log. State: ~/.local/state/agent-reaper.json. Notifies when a run frees 500 MB of
+memory or 1 GB of disk: "Freed ... now".
+"""
+import argparse, json, os, re, shutil, signal, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+STATE = os.environ.get("AGENT_REAPER_STATE") or os.path.join(HOME, ".local/state/agent-reaper.json")
+KEEP = os.path.join(HOME, ".config/agent-reaper/keep")
+UID = os.getuid()
+CLAUDE_TMP = f"/private/tmp/claude-{UID}"
+TMPDIR = os.path.realpath(os.environ.get("TMPDIR") or subprocess.run(
+    ["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True).stdout.strip() or "/tmp")
+
+MIN_AGE = 20 * 60          # a process must have run this long
+SECOND_LOOK = 15 * 60      # ... and have been a candidate this long ago
+IDLE_CPU = 0.02            # ... using under this share of one CPU since
+MAX_AT_ONCE = 15
+DISK_EVERY = 6 * 3600
+GUARD_EVERY = 15 * 60
+PROFILE_AGE = 2 * 3600
+
+BROWSER = re.compile(r"/(Google Chrome for Testing|Google Chrome|Google Chrome Canary|Chromium|chrome-headless-shell"
+                     r"|chrome|Microsoft Edge|Brave Browser)(?= --| *$)")
+DOWNLOADED = ("ms-playwright", "/puppeteer/", "chrome-headless-shell", "Chrome for Testing", "/.agent-browser/")
+FLAGS = ("--headless", "--enable-automation", "--remote-debugging-port", "--remote-debugging-pipe")
+TEMP = ("/var/folders/", "/private/var/folders/", "/tmp/", "/private/tmp/")
+TEMP_PROFILES = re.compile(r"^(puppeteer_dev_chrome_profile-|puppeteer_dev_firefox_profile-|playwright_chromiumdev_profile-"
+                           r"|playwright_firefoxdev_profile-|agent-browser-chrome-|remotion-webpack-bundle-"
+                           r"|react-motion-render|smoke-)")
+CLAUDE_BIN = re.compile(r"(^|/)(claude|\.claude-unwrapped)( |$)")
+
+
+def run(*cmd, timeout=60):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except subprocess.TimeoutExpired:
+        return ""
+
+
+def clock(s):  # ps etime/time: [[dd-]hh:]mm:ss[.cc]
+    days, _, rest = s.rpartition("-")
+    parts = [float(x) for x in rest.split(":")]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return (int(days) if days else 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def log(msg):
+    print(f"{time.strftime('%Y-%m-%d %H:%M')} {msg}", flush=True)
+
+
+# ---------------------------------------------------------------- processes
+
+class Proc:
+    __slots__ = ("pid", "ppid", "age", "cpu", "cmd", "env", "start")
+
+
+def processes():
+    now = time.time()
+    procs = {}
+    for line in run("/bin/ps", "-Ao", "pid=,ppid=,etime=,time=,command=").splitlines():
+        f = line.split(None, 4)
+        if len(f) < 5:
+            continue
+        p = Proc()
+        p.pid, p.ppid, p.age, p.cpu, p.cmd, p.env = int(f[0]), int(f[1]), clock(f[2]), clock(f[3]), f[4], ""
+        p.start = int(round((now - p.age) / 5) * 5)
+        procs[p.pid] = p
+    # The same listing with each process's environment appended (readable for our own non-Apple binaries).
+    for line in run("/bin/ps", "-E", "-ww", "-Ao", "pid=,command=").splitlines():
+        f = line.split(None, 1)
+        if len(f) == 2 and f[0].isdigit() and int(f[0]) in procs:
+            procs[int(f[0])].env = f[1]
+    return procs
+
+
+def tag(p, name):
+    m = re.search(rf"(?:^| ){name}=(\S+)", p.env)
+    return m.group(1) if m else None
+
+
+def launchd_jobs():
+    pids = set()
+    for line in run("/bin/launchctl", "list").splitlines()[1:]:
+        f = line.split("\t")
+        if f and f[0].isdigit():
+            pids.add(int(f[0]))
+    return pids
+
+
+def keep_patterns():
+    try:
+        return [l.strip() for l in open(KEEP) if l.strip() and not l.startswith("#")]
+    except OSError:
+        return []
+
+
+def profile_of(cmd):
+    """The --user-data-dir value. ps joins argv with spaces, so a path with spaces can't be told from the arguments
+    after it: take the longest leading part that is a folder."""
+    m = re.search(r"--user-data-dir=(\S+(?: (?!--)\S+)*)", cmd)
+    if not m:
+        return ""
+    words = m.group(1).split(" ")
+    for n in range(len(words), 0, -1):
+        if os.path.isdir(" ".join(words[:n])):
+            return " ".join(words[:n])
+    return words[0]
+
+
+def automation_browser(cmd):
+    if "--type=" in cmd or not BROWSER.search(cmd):
+        return False
+    exe = cmd.split(" --", 1)[0]
+    if "--headless" in cmd or any(d in exe for d in DOWNLOADED):
+        return True
+    return any(f in cmd for f in FLAGS) and profile_of(cmd).startswith(TEMP)
+
+
+def tree_of(pid, children):
+    out, todo = [], [pid]
+    while todo:
+        q = todo.pop()
+        out.append(q)
+        todo.extend(children.get(q, []))
+    return out
+
+
+def outside_client(tree):
+    """A loopback TCP connection to or from the tree whose other end isn't in the tree: someone is using it."""
+    out = run("/usr/sbin/lsof", "-nP", "-a", "-p", ",".join(map(str, tree)), "-iTCP", "-sTCP:LISTEN,ESTABLISHED", "-Fn")
+    ours, conns = set(), []
+    for l in out.splitlines():
+        if not l.startswith("n"):
+            continue
+        local, _, remote = l[1:].partition("->")
+        ours.add(local)
+        if remote:
+            conns.append((local, remote))
+    loop = ("127.", "[::1]", "localhost")
+    return any(r.startswith(loop) and r not in ours for _, r in conns)
+
+
+def cpu_of(tree):
+    return sum(clock(l.strip()) for l in run("/bin/ps", "-o", "time=", "-p", ",".join(map(str, tree))).splitlines() if l.strip())
+
+
+def footprint_mb(pids):
+    total = 0.0
+    for p in pids:
+        m = re.search(r"phys_footprint:\s*([\d.]+)\s*(KB|MB|GB)", run("/usr/bin/footprint", "-p", str(p), timeout=10))
+        if m:
+            total += float(m.group(1)) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m.group(2)]
+    return total
+
+
+def same(pid, start):
+    out = run("/bin/ps", "-o", "etime=", "-p", str(pid)).strip()
+    return bool(out) and abs((time.time() - clock(out)) - start) <= 10
+
+
+def stop(tree, start):
+    root = tree[0]
+    if not same(root, start):
+        return False
+    try:
+        os.kill(root, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return False
+    for q in tree[1:]:
+        try:
+            os.kill(q, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    deadline = time.time() + 6
+    while time.time() < deadline and any(alive(q) for q in tree):
+        time.sleep(0.25)
+    for q in tree:
+        if alive(q):
+            try:
+                os.kill(q, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    return True
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def sweep_processes(state, dry):
+    procs = processes()
+    children = {}
+    for p in procs.values():
+        children.setdefault(p.ppid, []).append(p.pid)
+    jobs, keep = launchd_jobs(), keep_patterns()
+    live_claude = {p.pid for p in procs.values() if CLAUDE_BIN.search(p.cmd.split(" --", 1)[0])}
+
+    def orphaned(p):
+        owner = tag(p, "CLAUDE_PID")
+        if owner and owner.isdigit():
+            return int(owner) not in live_claude and "session gone"
+        if p.ppid == 1 and automation_browser(p.cmd):
+            return "launcher gone"
+        return False
+
+    # Roots: an orphaned process whose parent isn't an orphan of the same kind (its tree goes with it).
+    roots = []
+    for p in procs.values():
+        why = orphaned(p)
+        if not why or p.pid in jobs or p.pid == os.getpid():
+            continue
+        parent = procs.get(p.ppid)
+        if parent and parent.pid != 1 and orphaned(parent) and parent.pid not in jobs:
+            continue
+        roots.append((p, why))
+
+    seen_before = state.get("seen", {})
+    seen_now, todo = {}, []
+    now = time.time()
+    for p, why in roots:
+        tree = tree_of(p.pid, children)
+        if any(CLAUDE_BIN.search(procs[q].cmd.split(" --", 1)[0]) for q in tree if q in procs):
+            continue
+        if any(k in procs[q].cmd for q in tree if q in procs for k in keep):
+            continue
+        key = f"{p.pid}:{p.start}"
+        cpu = sum(procs[q].cpu for q in tree if q in procs)
+        first = seen_before.get(key)
+        seen_now[key] = first or {"t": now, "cpu": cpu}
+        if dry and not first:
+            time.sleep(3)
+            later = cpu_of(tree)
+            first = {"t": now - SECOND_LOOK, "cpu": cpu}
+            busy = (later - cpu) / 3
+        else:
+            busy = None
+        if p.age < MIN_AGE or not first or now - first["t"] < SECOND_LOOK:
+            continue
+        if busy is None:
+            busy = (cpu - first["cpu"]) / max(1.0, now - first["t"])
+        if busy >= IDLE_CPU:
+            log(f"keep   {p.pid} {short(p.cmd)}: {why}, but still working ({busy:.0%} CPU)")
+            continue
+        if outside_client(tree):
+            log(f"keep   {p.pid} {short(p.cmd)}: {why}, but a local client is connected")
+            continue
+        todo.append((p, why, tree))
+    state["seen"] = seen_now
+
+    if len(todo) > MAX_AT_ONCE:
+        if dry:
+            log(f"would STOP: {len(todo)} processes qualify at once, so a real run would close none")
+            return 0.0, len(todo)
+        log(f"STOP   {len(todo)} processes qualify at once; closing none. Check with: agent-reaper --dry-run")
+        notify("Agent reaper did nothing", f"{len(todo)} leftover processes qualified at once, which looks wrong. "
+                                           "Run agent-reaper --dry-run.")
+        return 0.0, 0
+    freed, closed = 0.0, 0
+    for p, why, tree in todo:
+        mb = footprint_mb(tree)
+        label = f"{p.pid} {short(p.cmd)} ({why}, {p.age // 3600:.0f}h{p.age % 3600 // 60:02.0f}m old, {len(tree)} processes, {mb:,.0f} MB)"
+        if dry:
+            log(f"would close {label}")
+            closed += 1
+            continue
+        if stop(tree, p.start):
+            log(f"closed {label}")
+            freed += mb
+            closed += 1
+            prof = profile_of(p.cmd)
+            if prof.startswith(TEMP) and TEMP_PROFILES.match(os.path.basename(prof)) and not os.path.islink(prof):
+                shutil.rmtree(prof, ignore_errors=True)
+    return freed, closed
+
+
+def short(cmd):
+    exe, _, rest = cmd.partition(" ")
+    exe = exe.rsplit("/", 1)[-1] if "/" in exe else exe
+    m = re.search(r"/MacOS/([^/]+?)(?= -| *$)", cmd)
+    name = m.group(1) if m else exe
+    return (name + " " + rest)[:90].strip()
+
+
+# ---------------------------------------------------------------- disk
+
+def disk_free():
+    s = os.statvfs(HOME)
+    return s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize
+
+
+def touched_within(path, seconds):
+    """Anything in the folder changed within `seconds`? Stops at the first hit."""
+    out = run("/usr/bin/find", path, "-newermt", f"-{int(seconds)} seconds", "-print", "-quit", timeout=600)
+    return bool(out.strip())
+
+
+def size_mb(path):
+    out = run("/usr/bin/du", "-sk", path, timeout=600).split()
+    return int(out[0]) / 1024 if out and out[0].isdigit() else 0.0
+
+
+def in_use_paths(procs):
+    """Working directories of all processes, and the text (arguments + environment) of every process."""
+    cwds = [l[1:] for l in run("/usr/sbin/lsof", "-nP", "-d", "cwd", "-Fn", timeout=120).splitlines() if l.startswith("n/")]
+    text = "\n".join(p.cmd + " " + p.env for p in procs.values())
+    return cwds, text
+
+
+def used(path, cwds, text):
+    real = os.path.realpath(path)
+    for c in cwds:
+        if c == real or c.startswith(real + "/") or c == path or c.startswith(path + "/"):
+            return True
+    return path in text or real in text or (real.startswith("/private/") and real[8:] in text)
+
+
+def disk_candidates(days):
+    procs = processes()
+    cwds, text = in_use_paths(procs)
+    live_sessions = {tag(p, "CLAUDE_CODE_SESSION_ID") for p in procs.values()} - {None}
+    out = []
+    if os.path.isdir(CLAUDE_TMP):
+        scratch = os.path.join(CLAUDE_TMP, "s")
+        if os.path.isdir(scratch):
+            for name in os.listdir(scratch):
+                d = os.path.join(scratch, name)
+                if name.isdigit() and os.path.isdir(d) and not os.path.islink(d):
+                    out.append(("scratch", d, days * 86400, None))
+        for proj in os.listdir(CLAUDE_TMP):
+            pd = os.path.join(CLAUDE_TMP, proj)
+            if not proj.startswith("-") or not os.path.isdir(pd) or os.path.islink(pd):
+                continue
+            for sid in os.listdir(pd):
+                d = os.path.join(pd, sid)
+                if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", sid) and os.path.isdir(d):
+                    out.append(("session", d, days * 86400, sid))
+    for base in {TMPDIR, "/private/tmp"}:
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for name in names:
+            d = os.path.join(base, name)
+            if not TEMP_PROFILES.match(name) or not os.path.isdir(d) or os.path.islink(d):
+                continue
+            if name.startswith("smoke-") and not (os.path.exists(os.path.join(d, "Local State"))
+                                                  or os.path.isdir(os.path.join(d, "Default"))):
+                continue  # only smoke-* folders that are Chrome profiles
+            out.append(("temp", d, PROFILE_AGE, None))
+    keep = []
+    for kind, d, quiet, sid in out:
+        if sid and sid in live_sessions:
+            continue
+        if used(d, cwds, text) or touched_within(d, quiet):
+            continue
+        keep.append((kind, d))
+    return keep
+
+
+def sweep_disk(days, dry):
+    freed, n = 0.0, 0
+    for kind, d in disk_candidates(days):
+        mb = size_mb(d)
+        if dry:
+            log(f"would delete {kind} {d} ({mb / 1024:.1f} GB)" if mb >= 1024 else f"would delete {kind} {d} ({mb:,.0f} MB)")
+            freed += mb
+            n += 1
+            continue
+        real = os.path.realpath(d)
+        if not (real.startswith(CLAUDE_TMP + "/") or real.startswith(TMPDIR + "/") or real.startswith("/private/tmp/")):
+            continue
+        shutil.rmtree(real, ignore_errors=True)
+        if not os.path.exists(real):
+            log(f"deleted {kind} {d} ({mb:,.0f} MB)")
+            freed += mb
+            n += 1
+    return freed, n
+
+
+# ---------------------------------------------------------------- main
+
+def notify(title, body):
+    body = body.replace('"', "'")
+    subprocess.run(["/usr/bin/osascript", "-e", f'display notification "{body}" with title "{title}"'], check=False)
+
+
+def memory_free_gb():
+    level = run("/usr/sbin/sysctl", "-n", "kern.memorystatus_level").strip()
+    total = run("/usr/sbin/sysctl", "-n", "hw.memsize").strip()
+    return int(total) * int(level) / 100 / 1e9 if level.isdigit() and total.isdigit() else 0.0
+
+
+def gb(mb):
+    return f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{mb:,.0f} MB"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--dry-run", action="store_true", help="list, change nothing")
+    ap.add_argument("--disk", action="store_true", help="run the disk sweep now")
+    ap.add_argument("--days", type=float, default=3, help="scratch folders untouched this many days go (default 3)")
+    ap.add_argument("--no-disk", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--fast", action="store_true", help=argparse.SUPPRESS)  # tests: no age floor, 2 s second look
+    a = ap.parse_args()
+    if a.fast:
+        global MIN_AGE, SECOND_LOOK
+        MIN_AGE, SECOND_LOOK = 0, 2
+
+    try:
+        state = json.load(open(STATE))
+    except (OSError, ValueError):
+        state = {}
+    if a.dry_run:
+        state = {"seen": {}}  # a dry run samples CPU for 3 seconds instead of waiting for a second look
+
+    mem_freed, closed = sweep_processes(state, a.dry_run)
+
+    free, total = disk_free()
+    low = free < 0.10 * total or free < 25e9
+    since = time.time() - state.get("disk_at", 0)
+    disk_freed, deleted = 0.0, 0
+    if not a.no_disk and (a.disk or a.dry_run or since >= DISK_EVERY or (low and since >= GUARD_EVERY)):
+        disk_freed, deleted = sweep_disk(a.days, a.dry_run)
+        if not a.dry_run:
+            state["disk_at"] = time.time()
+
+    if a.dry_run:
+        log(f"dry run: {closed} process tree(s), {deleted} folder(s) ({gb(disk_freed)} of disk) would go")
+        return 0
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.replace(STATE + ".tmp", STATE)
+
+    if closed or deleted:
+        free_after, _ = disk_free()
+        parts = []
+        if closed:
+            parts.append(f"{gb(mem_freed)} of memory ({closed} process{'es' if closed > 1 else ''})")
+        if deleted:
+            parts.append(f"{gb(disk_freed)} of disk ({deleted} folder{'s' if deleted > 1 else ''})")
+        now = f"{memory_free_gb():.0f} GB memory, {free_after / 1e9:.0f} GB disk free now."
+        log("done: freed " + " and ".join(parts) + ". " + now)
+        if mem_freed >= 500 or disk_freed >= 1024:
+            notify("Agent reaper", "Freed " + " and ".join(parts) + ". " + now)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
