@@ -9,6 +9,10 @@
     claude-code.url = "github:sadjow/claude-code-nix";
     claude-code.inputs.nixpkgs.follows = "nixpkgs";
 
+    # Codex CLI, same author: OpenAI's own release binary, so an update is never a local Rust build.
+    codex-cli.url = "github:sadjow/codex-cli-nix";
+    codex-cli.inputs.nixpkgs.follows = "nixpkgs";
+
     # Multi-account proxy for Claude Code/Codex; upstream ships its own flake.
     teamclaude.url = "github:KarpelesLab/teamclaude";
     teamclaude.inputs.nixpkgs.follows = "nixpkgs";
@@ -52,6 +56,7 @@
       nixpkgs,
       nixpkgs-zed,
       claude-code,
+      codex-cli,
       teamclaude,
       # mac-app-util,
       nix-homebrew,
@@ -107,6 +112,7 @@
             pkgs.bun
             pkgs.cloudflared
             claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default
+            codex-cli.packages.${pkgs.stdenv.hostPlatform.system}.default
             teamclaude.packages.${pkgs.stdenv.hostPlatform.system}.default
             pkgs.opencode
             pkgs.cocoapods
