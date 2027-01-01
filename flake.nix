@@ -165,12 +165,6 @@
           # Touch ID for sudo (writes /etc/pam.d/sudo_local, survives macOS updates)
           security.pam.services.sudo_local.touchIdAuth = true;
 
-          # Tailscale daemon (CLI only, no menu bar app) so the phone can reach
-          # this Mac over the tailnet. The Herdr phone app talks to herdr-core
-          # over SSH, and only this open-source tailscaled can be a Tailscale
-          # SSH server on macOS. One-time: `sudo tailscale up --ssh` (persists).
-          services.tailscale.enable = true;
-
           # Necessary for using flakes on this system.
           nix.settings.experimental-features = "nix-command flakes";
 
