@@ -39,6 +39,10 @@
       url = "github:homebrew/homebrew-cask";
       flake = false;
     };
+    homebrew-boring-notch = {
+      url = "github:TheBoredTeam/homebrew-boring-notch";
+      flake = false;
+    };
   };
 
   outputs =
@@ -54,6 +58,7 @@
       brew-src,
       homebrew-core,
       homebrew-cask,
+      homebrew-boring-notch,
       ...
     }:
     let
@@ -314,6 +319,11 @@
               # Blender from its official build: nixpkgs builds jolt-physics against the macOS 14.4 SDK, and
               # Jolt 5.6 needs 15's Metal API (MTLPipelineOptionBindingInfo), so blender stopped building (Dec 2026).
               "blender"
+              # Dynamic Island-style notch app. Third-party tap, so brew needs explicit trust; scoped to this cask.
+              {
+                name = "theboredteam/boring-notch/boring-notch";
+                trusted = true;
+              }
             ];
             masApps = {
               # "Dropover" = 1355679052;
@@ -405,6 +415,7 @@
               taps = {
                 "homebrew/homebrew-core" = homebrew-core;
                 "homebrew/homebrew-cask" = homebrew-cask;
+                "theboredteam/homebrew-boring-notch" = homebrew-boring-notch;
               };
               mutableTaps = false;
             };

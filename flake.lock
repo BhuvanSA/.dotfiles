@@ -55,6 +55,22 @@
         "type": "github"
       }
     },
+    "homebrew-boring-notch": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790329758,
+        "narHash": "sha256-K4sNTMAqkz6m+wg9/NeWJwz/NPWqdTdats/6YtyDEGI=",
+        "owner": "TheBoredTeam",
+        "repo": "homebrew-boring-notch",
+        "rev": "9d87cc331146181f1ebe896ae39b6dff4277c599",
+        "type": "github"
+      },
+      "original": {
+        "owner": "TheBoredTeam",
+        "repo": "homebrew-boring-notch",
+        "type": "github"
+      }
+    },
     "homebrew-cask": {
       "flake": false,
       "locked": {
@@ -162,6 +178,7 @@
       "inputs": {
         "brew-src": "brew-src",
         "claude-code": "claude-code",
+        "homebrew-boring-notch": "homebrew-boring-notch",
         "homebrew-cask": "homebrew-cask",
         "homebrew-core": "homebrew-core",
         "nix-darwin": "nix-darwin",
