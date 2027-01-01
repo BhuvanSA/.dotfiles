@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# tether                    bring up Android USB tethering; stays open, Ctrl-C stops it
+# tether get <url> [file]   download over the phone only (re-run to resume)
+# tether curl <args...>     any curl command, sent over the phone only
+#
+# Wi-Fi stays the default route: only traffic bound to the phone's interface
+# (what get/curl do) uses mobile data.
+set -euo pipefail
+
+die() { echo "tether: $*" >&2; exit 1; }
+feths() { ifconfig -l | tr ' ' '\n' | grep '^feth' | sort -V || true; }
+
+phone_iface() {
+  local i
+  for i in $(feths); do
+    ipconfig getifaddr "$i" >/dev/null 2>&1 && { echo "$i"; return; }
+  done
+  die "phone isn't connected; run 'tether' in another terminal first"
+}
+
+# Runs beside the driver: wait for its interface, then get an address by DHCP.
+configure() {
+  local before=$1 iface="" ip="" _
+  for _ in {1..60}; do
+    iface=$(comm -13 <(sort <<<"$before") <(feths | sort) | sort -V | head -1)
+    [[ -n $iface ]] && break
+    sleep 0.5
+  done
+  [[ -n $iface ]] || { echo "tether: no interface appeared" >&2; return; }
+  sleep 1
+  sudo -n ipconfig set "$iface" DHCP || { echo "tether: DHCP setup failed" >&2; return; }
+  for _ in {1..40}; do
+    ip=$(ipconfig getifaddr "$iface" || true)
+    [[ -n $ip ]] && break
+    sleep 0.5
+  done
+  [[ -n $ip ]] || { echo "tether: the phone gave no address on $iface" >&2; return; }
+  echo
+  echo "==> Phone ready on $iface ($ip). In another terminal: tether get <url>"
+  echo "==> Default route is still: $(route -n get default 2>/dev/null | awk '/interface:/{print $2}')"
+}
+
+case "${1:-up}" in
+  up)
+    command -v tetherkit-cli >/dev/null || die "tetherkit-cli missing; run darwin-rebuild switch"
+    tetherkit-cli --lang en --log off --list | grep -q 'control interface' ||
+      die "no phone found; plug it in, unlock it and turn on USB tethering"
+    sudo -v
+    configure "$(feths)" &
+    helper=$!
+    trap 'kill "$helper" 2>/dev/null || true' EXIT
+    trap : INT # let the driver handle Ctrl-C and clean up its interface
+    sudo "$(command -v tetherkit-cli)" --lang en --stats 0
+    ;;
+  get)
+    [[ $# -ge 2 ]] || die "usage: tether get <url> [file]"
+    iface=$(phone_iface)
+    if [[ -n ${3:-} ]]; then out=(-o "$3"); else out=(-O); fi
+    exec /usr/bin/curl --interface "$iface" -fL --retry 5 -C - "${out[@]}" "$2"
+    ;;
+  curl)
+    shift
+    iface=$(phone_iface)
+    exec /usr/bin/curl --interface "$iface" "$@"
+    ;;
+  *) sed -n '2,4s/^# //p' "$0" ;;
+esac

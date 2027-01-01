@@ -109,6 +109,8 @@
             pkgs.rabbitmq-server
             # pkgs.rabbitmqadmin-ng  # 2.33.0 fails to build (aws-lc-sys AWS_LC_SYS_USE_SYSTEM); re-enable when fixed upstream
             (pkgs.callPackage ./pkgs/remindctl.nix { })
+            # Android USB tethering driver; `tether` (bin/tether) wraps it.
+            (pkgs.callPackage ./pkgs/tetherkit.nix { })
             pkgs.ruff
             pkgs.dioxus-cli
             pkgs.doctl
